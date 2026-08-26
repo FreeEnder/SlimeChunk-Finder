@@ -1,0 +1,8 @@
+# 编译产物
+scanner
+a.out
+*.o
+
+# Python 缓存（verify.py 交叉验证脚本）
+__pycache__/
+*.pyc
