@@ -5,8 +5,11 @@
 
 ## 构建
 
+需要 C++20 与 pthread：
+
 ```bash
-make
+g++ -O2 -std=c++20 -pthread -o scanner main.cpp f_isSlimeChunk.cpp cpu_info.cpp
+# 或使用 make
 ```
 
 生成可执行文件 `scanner`。
@@ -38,9 +41,13 @@ make
 ## 运行
 
 ```bash
-./scanner                 # 使用 input.txt，最大搜索半径 100000
-./scanner input.txt 5000  # 指定输入文件与最大搜索半径
+./scanner                    # 使用 input.txt，最大搜索半径 100000，线程数默认
+./scanner input.txt 5000     # 指定输入文件与最大搜索半径
+./scanner input.txt 5000 16  # 指定输入文件、最大搜索半径与线程数
 ```
+
+线程数默认为「可用 CPU 核心数减一」（见 `cpu_info.cpp` 的 `getAvailableCpuCores()`），
+预留一个逻辑处理器给系统。
 
 查找结束后除输出匹配区域外，还会统计并输出查找用时、搜索区块数
 （即 `isSlimeChunk` 调用次数）与平均每秒搜索区块数。
@@ -52,10 +59,15 @@ make
 ./scanner test_3x3_all_slime.txt
 ```
 
-## 搜索顺序
+## 搜索顺序与多线程
 
 按方块环向外螺旋搜索：第 `r` 环包含所有满足 `max(|x|,|z|) == r` 的锚点坐标，
 环内按顺时针顺序扫描。因此第一个命中的区域即按环距离离起点最近。
+
+多线程实现：把"按环向外"的格子序列展平为有序序列，切成若干批逐批搜索；每批
+内把格子等分为 T 段交给 T 个常驻线程并行搜索，批间用 `std::barrier` 同步（线程
+只创建一次）。各线程独立输出自身负责段内找到的结果，批结束后取全局序号最小
+（离起点最近）的命中。批大小自适应增大，兼顾短搜索的低延迟与长搜索的吞吐。
 
 `isSlimeChunk` 采用与 `java.util.Random` 一致的 LCG 模拟实现（见
 `f_isSlimeChunk.cpp`），严格复现 Java 的 int/long 溢出语义。
