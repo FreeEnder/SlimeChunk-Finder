@@ -14,11 +14,14 @@
 //   之后 H 行：每行 W 个 0/1/?，表示区域内各区块的史莱姆状态要求
 //     （1 = 必须是史莱姆区块，0 = 必须是普通区块，? = 通配，均可接受）
 //
-// 输出：匹配区域的锚点（左上角）区块坐标、覆盖范围及实际分布。
+// 输出：匹配区域的锚点（左上角）区块坐标、覆盖范围、实际分布，
+//       以及查找用时和平均每秒搜索区块数。
 
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -80,6 +83,7 @@ int main(int argc, char* argv[]) {
     // ---------- 匹配检查：锚点 (x, z) 处 H×W 区域是否与模板一致 ----------
     // 模板 (i, j) 对应区块 (x+i, z+j)，锚点即区域左上角。
     // 模板值 -1 表示 '?' 通配：该处为史莱姆与否均接受。
+    uint64_t chunkChecks = 0; // 累计调用 isSlimeChunk 的次数（即搜索过的区块数）
     auto matches = [&](int64_t x, int64_t z) -> bool {
         for (int i = 0; i < H; ++i) {
             for (int j = 0; j < W; ++j) {
@@ -87,6 +91,7 @@ int main(int argc, char* argv[]) {
                 int64_t cx = x + i, cz = z + j;
                 if (cx < INT32_MIN || cx > INT32_MAX || cz < INT32_MIN || cz > INT32_MAX)
                     return false;
+                ++chunkChecks;
                 bool slime = isSlimeChunk(worldSeed, static_cast<int32_t>(cx),
                                           static_cast<int32_t>(cz));
                 if (slime != (pattern[i][j] == 1))
@@ -99,6 +104,7 @@ int main(int argc, char* argv[]) {
     // ---------- 从 (0,0) 按方块环向外螺旋搜索 ----------
     // 环 r 上的点满足 max(|x|, |z|) == r；环内按固定顺序（顺时针螺旋）扫描。
     // 这样第一个命中的区域即离起点（按环距离）最近。
+    auto tStart = std::chrono::steady_clock::now(); // 计时开始
     int64_t foundX = 0, foundZ = 0;
     bool found = false;
 
@@ -125,27 +131,39 @@ int main(int argc, char* argv[]) {
     }
 
     // ---------- 输出结果 ----------
-    if (!found) {
-        std::cout << "在环半径 " << maxRadius << " 内未找到匹配的分布区域" << std::endl;
-        return 1;
-    }
+    auto tEnd = std::chrono::steady_clock::now(); // 计时结束
+    double elapsedSec = std::chrono::duration<double>(tEnd - tStart).count();
 
-    std::cout << "世界种子: " << worldSeed << "\n";
-    std::cout << "目标区域: " << W << " x " << H << "\n";
-    std::cout << "匹配区域锚点（左上角区块）: x = " << foundX << ", z = " << foundZ << "\n";
-    std::cout << "覆盖区块范围: x = [" << foundX << ", " << foundX + W - 1
-              << "], z = [" << foundZ << ", " << foundZ + H - 1 << "]\n";
-    std::cout << "环距离 max(|x|,|z|) = "
-              << (iabs(foundX) > iabs(foundZ) ? iabs(foundX) : iabs(foundZ)) << "\n";
+    if (found) {
+        std::cout << "世界种子: " << worldSeed << "\n";
+        std::cout << "目标区域: " << W << " x " << H << "\n";
+        std::cout << "匹配区域锚点（左上角区块）: x = " << foundX << ", z = " << foundZ << "\n";
+        std::cout << "覆盖区块范围: x = [" << foundX << ", " << foundX + W - 1
+                  << "], z = [" << foundZ << ", " << foundZ + H - 1 << "]\n";
+        std::cout << "环距离 max(|x|,|z|) = "
+                  << (iabs(foundX) > iabs(foundZ) ? iabs(foundX) : iabs(foundZ)) << "\n";
 
-    std::cout << "实际分布:\n";
-    for (int i = 0; i < H; ++i) {
-        for (int j = 0; j < W; ++j) {
-            bool s = isSlimeChunk(worldSeed, static_cast<int32_t>(foundX + i),
-                                  static_cast<int32_t>(foundZ + j));
-            std::cout << (s ? "1 " : "0 ");
+        std::cout << "实际分布:\n";
+        for (int i = 0; i < H; ++i) {
+            for (int j = 0; j < W; ++j) {
+                bool s = isSlimeChunk(worldSeed, static_cast<int32_t>(foundX + i),
+                                      static_cast<int32_t>(foundZ + j));
+                std::cout << (s ? "1 " : "0 ");
+            }
+            std::cout << "\n";
         }
-        std::cout << "\n";
+    } else {
+        std::cout << "在环半径 " << maxRadius << " 内未找到匹配的分布区域\n";
     }
-    return 0;
+
+    // ---------- 统计信息（查找用时 / 平均每秒搜索区块数） ----------
+    uint64_t perSec = (elapsedSec > 0.0)
+                          ? static_cast<uint64_t>(chunkChecks / elapsedSec)
+                          : 0;
+    std::cout << "\n查找用时: " << std::fixed << std::setprecision(3) << elapsedSec
+              << " 秒" << std::endl;
+    std::cout << "搜索区块数（isSlimeChunk 调用次数）: " << chunkChecks << std::endl;
+    std::cout << "平均每秒搜索区块数: " << perSec << std::endl;
+
+    return found ? 0 : 1;
 }
