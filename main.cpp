@@ -1,4 +1,4 @@
-// 史莱姆区块分布扫描器（多线程版）
+// 史莱姆区块分布扫描器（多线程 + SIMD 预筛）
 //
 // 功能：给定世界种子与一个 N×M 的目标分布模板，从区块坐标 (0,0) 出发，
 //       按方块环（max(|x|,|z|) 递增）向外螺旋搜索，找到离起点最近的、
@@ -11,10 +11,17 @@
 //       最小（即离起点最近）的命中。批大小自适应增大，兼顾短搜索的低延迟
 //       与长搜索的吞吐。
 //
+// 判定加速（见 slime_fast.cpp）：区块判定改用"按轴预计算贡献 + 单次 LCG 步进"
+//       的等价形式，并在扫描时按"环 → 边 → 连续段"分块，对每段连续 16 个
+//       锚点用 AVX-512 一次算出模板"首个必需格"的状态做预筛，只有通过预筛的
+//       极少候选才做完整的模板比对。这样既保留了原有的逐格提前退出语义，
+//       又把绝大多数锚点的判定成本摊到一个 SIMD 批次里。
+//
 // 用法：
-//   ./scanner [输入文件] [最大搜索半径] [线程数]
+//   ./scanner [输入文件] [最大搜索半径] [线程数] [模式]
 //     输入文件默认为 input.txt；最大搜索半径默认为 100000；
-//     线程数默认为可用 CPU 核心数减一（预留一个逻辑处理器给系统）。
+//     线程数默认为可用 CPU 核心数减一（预留一个逻辑处理器给系统）；
+//     模式为 fast（默认，快速实现）或 ref（原始逐格 LCG 实现，用于对照验证）。
 //
 // 输入格式 (input.txt)：
 //   第一行：世界种子（int64，可为负）
@@ -41,28 +48,27 @@
 #include <vector>
 #include "cpu_info.h"
 #include "h_isSlimeChunk.h"
+#include "h_ring.h"
+#include "h_slime_fast.h"
 
 static const int64_t DEFAULT_MAX_RADIUS = 100000; // 搜索半径上限，防止无匹配时无限循环
 
 static inline int64_t iabs(int64_t v) { return v < 0 ? -v : v; }
 
-// 第 r 环上的格子总数：r=0 时只有 (0,0) 一个，r>0 时恰为 8r 个。
-static inline int64_t ringSize(int64_t r) { return r == 0 ? 1 : 8 * r; }
-
-// 第 r 环上第 idx 个格子的区块坐标，按顺时针顺序：
-// 顶行(从左到右) → 右列(从上到下) → 底行(从右到左) → 左列(从下到上)。
-// idx ∈ [0, ringSize(r))。
-static inline std::pair<int64_t, int64_t> ringCell(int64_t r, int64_t idx) {
-    if (r == 0) return {0, 0};
-    int64_t side = 2 * r + 1; // 顶行格数
-    if (idx < side) return {-r + idx, -r};
-    idx -= side;
-    if (idx < 2 * r) return {r, -r + 1 + idx};
-    idx -= 2 * r;
-    if (idx < 2 * r) return {r - 1 - idx, r};
-    idx -= 2 * r;
-    return {-r, r - 1 - idx};
-}
+// 16 位掩码的位反转表（编译期生成，用于把递减段的递增序结果还原成环内序号顺序）
+struct RevBits16 {
+    uint16_t t[1 << 16];
+    constexpr RevBits16() : t() {
+        for (int i = 0; i < (1 << 16); ++i) {
+            int r = 0;
+            for (int b = 0; b < 16; ++b)
+                if (i >> b & 1) r |= 1 << (15 - b);
+            t[i] = static_cast<uint16_t>(r);
+        }
+    }
+    constexpr uint16_t operator[](uint32_t i) const { return t[i & 0xFFFF]; }
+};
+static constexpr RevBits16 REVERSE_BITS_16{};
 
 int main(int argc, char* argv[]) {
     std::string inputFile = (argc > 1) ? argv[1] : "input.txt";
@@ -83,6 +89,18 @@ int main(int argc, char* argv[]) {
     }
     if (T <= 0) T = 1;
     if (T > 512) T = 512;
+
+    // 判定实现：fast（默认）或 ref（原始实现，仅用于对照）
+    bool useFast = true;
+    if (argc > 4) {
+        std::string mode = argv[4];
+        if (mode == "ref") useFast = false;
+        else if (mode == "fast") useFast = true;
+        else {
+            std::cerr << "模式应为 fast 或 ref" << std::endl;
+            return 1;
+        }
+    }
 
     // ---------- 读取输入 ----------
     std::ifstream in(inputFile);
@@ -122,20 +140,46 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // ---------- 预筛探针：模板中最多两个"必需格" ----------
+    // 只有它们都匹配的锚点才可能整体匹配，故可用它们做单格预筛：
+    // 预筛为假必然意味着整体不匹配（不会漏掉任何结果）。
+    // 优先选 need==1 的格（史莱姆占比约 10%，过滤力最强）。
+    struct Probe {
+        int di = 0, dj = 0, need = 1;
+    };
+    constexpr int MAX_PROBES = 2;
+    Probe probes[MAX_PROBES];
+    int nProbes = 0;
+    for (int want = 1; want >= 0 && nProbes < MAX_PROBES; --want)
+        for (int i = 0; i < H && nProbes < MAX_PROBES; ++i)
+            for (int j = 0; j < W && nProbes < MAX_PROBES; ++j)
+                if (pattern[i][j] == want) {
+                    probes[nProbes++] = Probe{i, j, want};
+                }
+
+    const SlimeCtx ctx = makeSlimeCtx(worldSeed);
+
     // ---------- 匹配检查：锚点 (x, z) 处 H×W 区域是否与模板一致 ----------
     // 模板 (i, j) 对应区块 (x+i, z+j)，锚点即区域左上角。
     // 模板值 -1 表示 '?' 通配：该处为史莱姆与否均接受。
     // counter 为调用线程的累计搜索区块计数。
-    auto matches = [&](int64_t x, int64_t z, uint64_t& counter) -> bool {
+    // skipProbes > 0: 前 skipProbes 个探针格已由预筛确认匹配，无需重复判定
+    auto matches = [&](int64_t x, int64_t z, uint64_t& counter, int skipProbes) -> bool {
         for (int i = 0; i < H; ++i) {
             for (int j = 0; j < W; ++j) {
                 if (pattern[i][j] < 0) continue; // 通配，跳过
+                bool isProbe = false;
+                for (int k = 0; k < skipProbes; ++k)
+                    if (probes[k].di == i && probes[k].dj == j) isProbe = true;
+                if (isProbe) continue;
                 int64_t cx = x + i, cz = z + j;
                 if (cx < INT32_MIN || cx > INT32_MAX || cz < INT32_MIN || cz > INT32_MAX)
                     return false;
                 ++counter;
-                bool slime = isSlimeChunk(worldSeed, static_cast<int32_t>(cx),
-                                          static_cast<int32_t>(cz));
+                bool slime = useFast ? slimeAtInline(ctx, static_cast<int32_t>(cx),
+                                                     static_cast<int32_t>(cz))
+                                     : isSlimeChunk(worldSeed, static_cast<int32_t>(cx),
+                                                    static_cast<int32_t>(cz));
                 if (slime != (pattern[i][j] == 1))
                     return false; // 第一个不匹配即可提前退出
             }
@@ -159,6 +203,8 @@ int main(int argc, char* argv[]) {
 
     std::cout << "检测到可用 CPU 核心数: " << cores << "，使用线程数: " << T;
     if (argc <= 3) std::cout << "（默认预留一个逻辑处理器给系统）";
+    std::cout << "\n判定实现: " << (useFast ? "fast" : "ref");
+    if (useFast) std::cout << "（向量指令: " << slimeImplName() << "）";
     std::cout << "\n";
 
     // 栅栏：T 个工作线程 + 主线程，共 T+1 个参与者
@@ -181,22 +227,91 @@ int main(int argc, char* argv[]) {
             // 读取本批状态，计算本线程负责的段 [b, e)
             int64_t b = shBatchCells * tid / T64, e = shBatchCells * (tid + 1) / T64;
             results[tid] = {};
+            uint64_t& counter = threadChecks[tid].n;
             int64_t ri = static_cast<int64_t>(
                 std::upper_bound(shRingStart.begin(), shRingStart.end(), b) - shRingStart.begin()) - 1;
-            for (int64_t g = b; g < e; ++g) {
-                while (ri + 1 < static_cast<int64_t>(shRingStart.size()) && g >= shRingStart[ri + 1])
-                    ++ri;
-                int64_t r = shRLo + ri;
-                int64_t idx = g - shRingStart[ri];
-                auto [x, z] = ringCell(r, idx);
-                if (matches(x, z, threadChecks[tid].n)) {
-                    results[tid] = {true, g, r, idx, x, z};
-                    std::lock_guard<std::mutex> lock(outMutex);
-                    std::cout << "[线程 " << tid << "] 环 " << r << ", 段 ["
-                              << b << ", " << e << "): 找到匹配 锚点 (x="
-                              << x << ", z=" << z << ")\n";
-                    break;
+            int64_t g = b;
+            bool foundThis = false;
+
+            while (g < e && !foundThis) {
+                const int64_t r = shRLo + ri;
+                const int64_t ringStart = shRingStart[ri];
+                const int64_t segEnd = std::min(e, ringStart + ringSize(r));
+
+                while (g < segEnd && !foundThis) {
+                    int64_t idx = g - ringStart;
+                    int64_t posEnd = std::min(segEnd - ringStart, ringEdgeEnd(r, idx));
+                    // 本边这一段（同一环、同一条边、坐标沿单轴线性变化）的几何信息只算一次
+                    const RingRun run = ringRunInfo(r, idx, 1);
+                    // runCur = 当前 idx 对应锚点在变化轴上的坐标（递减边时随 idx 减小）
+                    int64_t runCur = run.runStart;
+                    // 探针格的“固定轴”坐标在整条边上是常量，故其贡献只需算一次
+                    const int skipProbes = (useFast && nProbes > 0) ? nProbes : 0;
+                    uint64_t probeBase[2] = {0, 0};
+                    for (int k = 0; k < skipProbes; ++k) {
+                        const int64_t otherFixed = run.otherFixed + (run.axisX ? probes[k].dj
+                                                                              : probes[k].di);
+                        // axisX：变化轴是 x，固定轴是 z，故固定轴贡献为 G(z)
+                        probeBase[k] = slimeFixedAxisBase(ctx, static_cast<int32_t>(otherFixed),
+                                                          !run.axisX);
+                    }
+
+                    while (idx < posEnd && !foundThis) {
+                        const int len = static_cast<int>(std::min<int64_t>(16, posEnd - idx));
+                        // 递减边按“递增序”求值，故段起点取本段在变化轴上的最小坐标
+                        const int64_t incStart = run.inc ? runCur : (runCur - len + 1);
+
+                        // 预筛：一次算出 len 个锚点“探针格”的状态，与已有候选掩码相与
+                        uint32_t bits = (1u << len) - 1u;
+                        for (int k = 0; k < skipProbes; ++k) {
+                            // 变化轴上的起点（含探针偏移）
+                            const int32_t runArg = static_cast<int32_t>(
+                                incStart + (run.axisX ? probes[k].di : probes[k].dj));
+                            uint32_t m = run.axisX
+                                             ? slimeMask16XFromBase(probeBase[k], runArg, len,
+                                                                    probes[k].need)
+                                             : slimeMask16ZFromBase(probeBase[k], runArg, len,
+                                                                    probes[k].need);
+                            counter += len;
+                            if (!run.inc) m = REVERSE_BITS_16[m] >> (16 - len);
+                            bits &= m;
+                            if (!bits) break;
+                        }
+
+                        // 按环内序号递增的顺序检查候选（只对预筛命中的极少数锚点做完整比对）
+                        while (bits) {
+                            const int t = __builtin_ctz(bits);
+                            bits &= bits - 1;
+                            const int64_t c = run.inc ? runCur + t : runCur - t;
+                            const int64_t x = run.axisX ? c : run.otherFixed;
+                            const int64_t z = run.axisX ? run.otherFixed : c;
+                            bool outOfRange = false;
+                            for (int k = 0; k < skipProbes && !outOfRange; ++k) {
+                                // 探针格越界则该锚点必然不匹配（原实现同样会返回 false）
+                                const int64_t px = x + probes[k].di, pz = z + probes[k].dj;
+                                outOfRange = (px < INT32_MIN || px > INT32_MAX ||
+                                              pz < INT32_MIN || pz > INT32_MAX);
+                            }
+                            if (outOfRange) continue;
+                            if (matches(x, z, counter, skipProbes)) {
+                                results[tid] = {true, ringStart + idx + t, r, idx + t, x, z};
+                                foundThis = true;
+                                break;
+                            }
+                        }
+                        idx += len;
+                        runCur += run.inc ? len : -len;  // 递减段按递增序求值，段起点反向移动
+                    }
+                    g = ringStart + idx;
                 }
+                ++ri;
+            }
+
+            if (foundThis) {
+                std::lock_guard<std::mutex> lock(outMutex);
+                std::cout << "[线程 " << tid << "] 环 " << results[tid].r
+                          << ", 段 [" << b << ", " << e << "): 找到匹配 锚点 (x="
+                          << results[tid].x << ", z=" << results[tid].z << ")\n";
             }
 
             // 栅栏 B：本批完成
@@ -284,8 +399,8 @@ int main(int argc, char* argv[]) {
         std::cout << "实际分布:\n";
         for (int i = 0; i < H; ++i) {
             for (int j = 0; j < W; ++j) {
-                bool s = isSlimeChunk(worldSeed, static_cast<int32_t>(foundX + i),
-                                      static_cast<int32_t>(foundZ + j));
+                bool s = slimeAtInline(ctx, static_cast<int32_t>(foundX + i),
+                                       static_cast<int32_t>(foundZ + j));
                 std::cout << (s ? "1 " : "0 ");
             }
             std::cout << "\n";
@@ -300,8 +415,8 @@ int main(int argc, char* argv[]) {
                           : 0;
     std::cout << "\n查找用时: " << std::fixed << std::setprecision(3) << elapsedSec
               << " 秒" << std::endl;
-    std::cout << "搜索区块数（isSlimeChunk 调用次数）: " << totalChecks << std::endl;
-    std::cout << "平均每秒搜索区块数: " << perSec << std::endl;
+    std::cout << "评估区块数（判定调用次数，含 SIMD 预筛）: " << totalChecks << std::endl;
+    std::cout << "平均每秒评估区块数: " << perSec << std::endl;
 
     return found ? 0 : 1;
 }

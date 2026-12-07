@@ -6,3 +6,10 @@ a.out
 # Python 缓存（verify.py 交叉验证脚本）
 __pycache__/
 *.pyc
+
+# 构建产物（新增的测试与基准程序）
+test_slime_fast
+bench_slime
+
+# crosscheck.py 临时输入
+_cc_input.txt
