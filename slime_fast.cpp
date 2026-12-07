@@ -211,4 +211,68 @@ uint32_t slimeMask16XFromBase(uint64_t fixedBase, int32_t x0, int n, int wantSli
     return bits;
 }
 
+// ---------- 逐条扫描用的位图生成 ----------
+
+void slimeFillFx(const SlimeCtx& ctx, int32_t x0, int len, uint64_t* fx) {
+    for (int i = 0; i < len; ++i)
+        fx[i] = (ctx.base + slimeContribX(static_cast<int32_t>(x0 + i))) & SLIME_MASK48;
+}
+
+namespace {
+
+// 由预计算的 fx 生成一行 64 个状态位（k = 0..3，每 16 个一组）
+SLIME_AVX512 inline uint64_t bits64Avx512(const uint64_t* fx, __m512i vgz, int k) {
+    const __m512i vmask  = _mm512_set1_epi64(static_cast<long long>(SLIME_MASK48));
+    __m512i lo = _mm512_and_si512(_mm512_add_epi64(_mm512_loadu_si512(fx + 16 * k), vgz), vmask);
+    __m512i hi = _mm512_and_si512(_mm512_add_epi64(_mm512_loadu_si512(fx + 16 * k + 8), vgz), vmask);
+    return static_cast<uint64_t>(finalize16Mask(lo, hi));
+}
+
+// 不足 16 个的尾部（n < 16）
+SLIME_AVX512 inline uint32_t bitsN_avx512(const uint64_t* fx, __m512i vgz, int n) {
+    const __m512i vmask = _mm512_set1_epi64(static_cast<long long>(SLIME_MASK48));
+    __m512i lo = _mm512_and_si512(_mm512_add_epi64(_mm512_loadu_si512(fx), vgz), vmask);
+    __m512i hi = _mm512_and_si512(_mm512_add_epi64(_mm512_loadu_si512(fx + 8), vgz), vmask);
+    uint32_t m = static_cast<uint32_t>(finalize16Mask(lo, hi));
+    return m & ((1u << n) - 1u);
+}
+
+SLIME_AVX512 void bitsFromFxAvx512(const uint64_t* fx, uint64_t gz, int len, uint64_t* out) {
+    const __m512i vgz = _mm512_set1_epi64(static_cast<long long>(gz));
+    int i = 0;
+    for (; i + 64 <= len; i += 64) {
+        uint64_t w = bits64Avx512(fx + i, vgz, 0);
+        w |= bits64Avx512(fx + i, vgz, 1) << 16;
+        w |= bits64Avx512(fx + i, vgz, 2) << 32;
+        w |= bits64Avx512(fx + i, vgz, 3) << 48;
+        out[i >> 6] = w;
+    }
+    // 尾部所在字与哨兵字先清零，再按 16 位一段填入
+    const int tailWord = i >> 6;
+    out[tailWord] = 0;
+    out[tailWord + 1] = 0;
+    for (; i < len; i += 16) {
+        const int n = (len - i >= 16) ? 16 : (len - i);
+        uint32_t m = bitsN_avx512(fx + i, vgz, n);
+        out[i >> 6] |= static_cast<uint64_t>(m) << (i & 63);
+    }
+}
+
+}  // namespace
+
+void slimeBitsFromFx(const uint64_t* fx, uint64_t gz, int len, uint64_t* out) {
+    if (len <= 0) return;
+    if (haveAVX512()) {
+        bitsFromFxAvx512(fx, gz, len, out);
+        return;
+    }
+    // 标量回退
+    const int words = (len >> 6) + 2;
+    for (int wd = 0; wd < words; ++wd) out[wd] = 0;
+    for (int i = 0; i < len; ++i) {
+        uint64_t u = (fx[i] + gz) & SLIME_MASK48;
+        if (slimeFinalCheck(u)) out[i >> 6] |= 1ULL << (i & 63);
+    }
+}
+
 const char* slimeImplName() { return haveAVX512() ? "avx512" : "scalar"; }

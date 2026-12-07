@@ -104,6 +104,18 @@ inline uint64_t slimeFixedAxisBase(const SlimeCtx& ctx, int32_t fixedCoord, bool
 uint32_t slimeMask16ZFromBase(uint64_t fixedBase, int32_t z0, int n, int wantSlime);
 uint32_t slimeMask16XFromBase(uint64_t fixedBase, int32_t x0, int n, int wantSlime);
 
+// ---------- 逐条（strip）扫描用的位图接口 ----------
+// 沿 x 方向扫描时，F(x) 与行号无关，可以整条线只算一次：
+//   fx[i] = (ctx.base + F(x0 + i)) mod 2^48
+void slimeFillFx(const SlimeCtx& ctx, int32_t x0, int len, uint64_t* fx);
+
+// 用预计算的 fx 生成一整行的状态位图：u = (fx[i] + gz) mod 2^48，
+// 结果按低位在前打包成 64 位字。
+//   * out 需要 (len>>6) + 2 个 64 位字（末尾留一个 0 的哨兵字，便于越界取位）
+//   * fx 需要至少 ceil(len/16)*16 个可读元素（SIMD 尾部按 16 个一组读取）
+//   * 超出 len 的位写 0
+void slimeBitsFromFx(const uint64_t* fx, uint64_t gz, int len, uint64_t* out);
+
 // 当前使用的实现名（"avx512" 或 "scalar"）
 const char* slimeImplName();
 

@@ -17,11 +17,18 @@
 //       极少候选才做完整的模板比对。这样既保留了原有的逐格提前退出语义，
 //       又把绝大多数锚点的判定成本摊到一个 SIMD 批次里。
 //
+// 两种搜索方式：
+//   ring（默认）：按环由内向外，第一次命中即最近解，找到就停。
+//   line（逐条）：按 z 分行、行内沿 x 连续扫描整个半径区域，判定结果打包成位图，
+//       模板匹配退化为位运算。不保证命中顺序，因此扫完整个区域（或 Ctrl-C 中止）
+//       后输出"最接近 (0,0)"的结果（就近程度按环距离 + 环内序号，与环形搜索一致）。
+//
 // 用法：
-//   ./scanner [输入文件] [最大搜索半径] [线程数] [模式]
+//   ./scanner [输入文件] [最大搜索半径] [线程数] [模式] [搜索方式]
 //     输入文件默认为 input.txt；最大搜索半径默认为 100000；
 //     线程数默认为可用 CPU 核心数减一（预留一个逻辑处理器给系统）；
-//     模式为 fast（默认，快速实现）或 ref（原始逐格 LCG 实现，用于对照验证）。
+//     模式为 fast（默认，快速实现）或 ref（原始逐格 LCG 实现，用于对照验证）；
+//     搜索方式为 ring（默认）或 line。
 //
 // 输入格式 (input.txt)：
 //   第一行：世界种子（int64，可为负）
@@ -36,6 +43,7 @@
 #include <atomic>
 #include <barrier>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -49,9 +57,14 @@
 #include "cpu_info.h"
 #include "h_isSlimeChunk.h"
 #include "h_ring.h"
+#include "h_scan_strip.h"
 #include "h_slime_fast.h"
 
 static const int64_t DEFAULT_MAX_RADIUS = 100000; // 搜索半径上限，防止无匹配时无限循环
+
+// Ctrl-C：只置标志位，由各线程在安全点退出（逐条模式会保留已找到的最优解）
+static std::atomic<bool> g_stopRequested{false};
+static void onSigInt(int) { g_stopRequested.store(true, std::memory_order_relaxed); }
 
 static inline int64_t iabs(int64_t v) { return v < 0 ? -v : v; }
 
@@ -102,6 +115,20 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // 搜索方式：ring（环形，默认）或 line（逐条）
+    bool useLine = false;
+    if (argc > 5) {
+        std::string s = argv[5];
+        if (s == "line") useLine = true;
+        else if (s == "ring") useLine = false;
+        else {
+            std::cerr << "搜索方式应为 ring 或 line" << std::endl;
+            return 1;
+        }
+    }
+
+    std::signal(SIGINT, onSigInt);  // Ctrl-C：置位后由各线程在安全点退出
+
     // ---------- 读取输入 ----------
     std::ifstream in(inputFile);
     if (!in) {
@@ -140,6 +167,65 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    const SlimeCtx ctx = makeSlimeCtx(worldSeed);
+
+    // ================= 逐条（strip）扫描模式 =================
+    if (useLine) {
+        StripOptions opt;
+        opt.maxRadius = maxRadius;
+        opt.threads = T;
+        opt.useRefPredicate = !useFast;
+        opt.verbose = true;
+
+        const int64_t anchors = (2 * maxRadius + 1) * (2 * maxRadius + 1);
+        std::cout << "检测到可用 CPU 核心数: " << cores << "，使用线程数: " << T;
+        if (argc <= 3) std::cout << "（默认预留一个逻辑处理器给系统）";
+        std::cout << "\n判定实现: " << (useFast ? "fast" : "ref");
+        std::cout << "（向量指令: " << slimeImplName() << "）";
+        std::cout << "\n搜索方式: line（z 分行、行内沿 x 连续扫描 + 位图匹配）\n";
+        std::cout << "扫描区域: x ∈ [" << -maxRadius << ", " << maxRadius << "], z ∈ ["
+                  << -maxRadius << ", " << maxRadius << "]，锚点 " << anchors
+                  << " 个（Ctrl-C 可提前结束，保留已找到的最优解）\n";
+
+        auto t0 = std::chrono::steady_clock::now();
+        StripResult res = scanByStrips(ctx, worldSeed, pattern, opt, g_stopRequested);
+        auto t1 = std::chrono::steady_clock::now();
+        const double sec = std::chrono::duration<double>(t1 - t0).count();
+
+        if (res.found) {
+            std::cout << "\n世界种子: " << worldSeed << "\n";
+            std::cout << "目标区域: " << W << " x " << H << "\n";
+            std::cout << "匹配区域锚点（左上角区块）: x = " << res.x << ", z = " << res.z << "\n";
+            std::cout << "覆盖区块范围: x = [" << res.x << ", " << res.x + W - 1 << "], z = ["
+                      << res.z << ", " << res.z + H - 1 << "]\n";
+            std::cout << "环距离 max(|x|,|z|) = "
+                      << (iabs(res.x) > iabs(res.z) ? iabs(res.x) : iabs(res.z)) << "\n";
+            std::cout << "实际分布:\n";
+            for (int i = 0; i < H; ++i) {
+                for (int j = 0; j < W; ++j)
+                    std::cout << (slimeAtInline(ctx, static_cast<int32_t>(res.x + i),
+                                                static_cast<int32_t>(res.z + j))
+                                      ? "1 "
+                                      : "0 ");
+                std::cout << "\n";
+            }
+        } else {
+            std::cout << "\n在半径 " << maxRadius << " 内未找到匹配的分布区域";
+            if (res.aborted) std::cout << "（扫描被用户中断）";
+            std::cout << "\n";
+        }
+        const uint64_t perSec =
+            sec > 0.0 ? static_cast<uint64_t>(res.cellsEvaluated / sec) : 0;
+        std::cout << "\n命中锚点总数: " << res.matches << std::endl;
+        std::cout << "扫描锚点行数: " << res.rowsScanned << " / " << (2 * maxRadius + 1)
+                  << std::endl;
+        std::cout << "\n查找用时: " << std::fixed << std::setprecision(4) << sec << " 秒"
+                  << std::endl;
+        std::cout << "评估区块数（每格只判定一次）: " << res.cellsEvaluated << std::endl;
+        std::cout << "平均每秒评估区块数: " << perSec << std::endl;
+        return res.found ? 0 : 1;
+    }
+
     // ---------- 预筛探针：模板中最多两个"必需格" ----------
     // 只有它们都匹配的锚点才可能整体匹配，故可用它们做单格预筛：
     // 预筛为假必然意味着整体不匹配（不会漏掉任何结果）。
@@ -156,8 +242,6 @@ int main(int argc, char* argv[]) {
                 if (pattern[i][j] == want) {
                     probes[nProbes++] = Probe{i, j, want};
                 }
-
-    const SlimeCtx ctx = makeSlimeCtx(worldSeed);
 
     // ---------- 匹配检查：锚点 (x, z) 处 H×W 区域是否与模板一致 ----------
     // 模板 (i, j) 对应区块 (x+i, z+j)，锚点即区域左上角。
@@ -329,7 +413,7 @@ int main(int argc, char* argv[]) {
     int64_t rLo = 0;
     int64_t lastReported = -1;
 
-    while (rLo <= maxRadius && !found) {
+    while (rLo <= maxRadius && !found && !g_stopRequested.load(std::memory_order_relaxed)) {
         // 确定本批的环范围 [rLo, rHi)，累计格子数不超过 chunkCells（至少一个环）
         int64_t cells = 0;
         int64_t rHi = rLo;
@@ -406,14 +490,16 @@ int main(int argc, char* argv[]) {
             std::cout << "\n";
         }
     } else {
-        std::cout << "\n在环半径 " << maxRadius << " 内未找到匹配的分布区域\n";
+        std::cout << "\n在环半径 " << maxRadius << " 内未找到匹配的分布区域";
+        if (g_stopRequested.load(std::memory_order_relaxed)) std::cout << "（扫描被用户中断）";
+        std::cout << "\n";
     }
 
     // ---------- 统计信息（查找用时 / 平均每秒搜索区块数） ----------
     uint64_t perSec = (elapsedSec > 0.0)
                           ? static_cast<uint64_t>(totalChecks / elapsedSec)
                           : 0;
-    std::cout << "\n查找用时: " << std::fixed << std::setprecision(3) << elapsedSec
+    std::cout << "\n查找用时: " << std::fixed << std::setprecision(4) << elapsedSec
               << " 秒" << std::endl;
     std::cout << "评估区块数（判定调用次数，含 SIMD 预筛）: " << totalChecks << std::endl;
     std::cout << "平均每秒评估区块数: " << perSec << std::endl;

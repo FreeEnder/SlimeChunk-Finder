@@ -11,14 +11,14 @@ import os
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def run_scanner(mode, seed, pat, radius, threads=1):
+def run_scanner(mode, seed, pat, radius, threads=1, search="ring"):
     path = os.path.join(HERE, "_cc_input.txt")
     with open(path, "w") as f:
         f.write(f"{seed}\n{len(pat[0])} {len(pat)}\n")
         for row in pat:
             f.write(" ".join(row) + "\n")
-    r = subprocess.run([os.path.join(HERE, "scanner"), path, str(radius), str(threads), mode],
-                       capture_output=True, text=True)
+    r = subprocess.run([os.path.join(HERE, "scanner"), path, str(radius), str(threads), mode,
+                        search], capture_output=True, text=True)
     for line in r.stdout.splitlines():
         if "锚点（左上角区块）" in line:
             parts = line.split("x =")[1]
@@ -68,13 +68,17 @@ def main():
         W = random.randint(1, 4)
         H = random.randint(1, 4)
         pat = [[random.choice("01??1") for _ in range(W)] for _ in range(H)]
-        a = run_scanner("ref", seed, pat, radius, threads)
-        b = run_scanner("fast", seed, pat, radius, threads)
+        a = run_scanner("ref", seed, pat, radius, threads, "ring")
+        b = run_scanner("fast", seed, pat, radius, threads, "ring")
+        # 逐条扫描：跑满整个区域后取"最接近"的解，应当与环形搜索的最优解一致
+        d = run_scanner("fast", seed, pat, radius, threads, "line")
+        e = run_scanner("ref", seed, pat, radius, threads, "line")
         c = run_verify(seed, pat, radius)
         cases += 1
-        if not (a == b == c):
+        if not (a == b == c == d == e):
             bad += 1
-            print(f"不一致! seed={seed} pat={pat} ref={a} fast={b} py={c}")
+            print(f"不一致! seed={seed} pat={pat} ref/ring={a} fast/ring={b} "
+                  f"fast/line={d} ref/line={e} py={c}")
         else:
             print(f"OK seed={seed:<22} {W}x{H} {''.join(r[0] for r in pat)} -> {a}")
     print(f"\n共 {cases} 组，不一致 {bad} 组")
