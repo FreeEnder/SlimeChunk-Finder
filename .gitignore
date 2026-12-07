@@ -13,3 +13,7 @@ bench_slime
 
 # crosscheck.py 临时输入
 _cc_input.txt
+
+# 校验脚本的临时输入
+_ms_noseed.txt
+_ms_seeded.txt

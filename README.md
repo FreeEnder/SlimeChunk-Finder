@@ -9,7 +9,8 @@
 | --- | --- |
 | `f_isSlimeChunk.cpp` | **参考实现**：严格逐位复现 Java `java.util.Random` 的 LCG 语义 |
 | `slime_fast.cpp` / `h_slime_fast.h` | **快速实现**：数学等价的改写 + AVX-512 批量判定 |
-| `scan_strip.cpp` / `h_scan_strip.h` | **逐条扫描**：按行扫描 + 位图模板匹配（`line` 搜索方式） |
+| `scan_strip.cpp` / `h_scan_strip.h` | **逐条扫描引擎**：按行扫描 + 位图模板匹配（`line` 搜索方式） |
+| `scan_ring.cpp` / `h_scan_ring.h` | **环形扫描引擎**：环 → 边 → 连续段遍历 + 探针预筛（`ring` 搜索方式） |
 | `h_ring.h` | 环形搜索的环/边几何分解 |
 
 默认使用快速实现；`scanner` 的第 4 个参数可切换为 `ref`（参考实现），
@@ -36,18 +37,23 @@ g++ -O2 -std=c++20 -Wall -pthread -flto -o bench_slime bench_slime.cpp slime_fas
 ## 输入 (input.txt)
 
 ```
-<世界种子，int64，可为负>
+[世界种子]        <- 可选：省略这一行就是"无种子模式"
 <宽> <高>
-<第 0 行：W 个 0/1/?>
-<第 1 行：W 个 0/1/?>
-...
+<H 行，每行 W 个 0/1/?>
 ```
 
 其中 `1` 表示该区块必须是史莱姆区块，`0` 表示必须是普通区块，`?` 表示通配
 （该处为史莱姆与否均接受）。模板第 `i` 行第 `j` 列对应区域锚点（左上角区块）
-偏移 `(i, j)` 处的区块。
+偏移 `(i, j)` 处的区块（即 `i` 是 x 偏移、`j` 是 z 偏移）。
 
-示例（3×3 十字形，角落为通配）：
+是否给出种子由**第一行有几个数字**决定：
+
+| 第一行 | 含义 |
+| --- | --- |
+| 一个数字 | 指定世界种子（原行为） |
+| 两个数字 `W H` | **无种子模式**：程序自己挑种子（见下） |
+
+示例（3×3 十字形，角落为通配，指定种子 0）：
 
 ```
 0
@@ -55,6 +61,37 @@ g++ -O2 -std=c++20 -Wall -pthread -flto -o bench_slime bench_slime.cpp slime_fas
 ? 1 ?
 1 1 1
 ? 1 ?
+```
+
+同一个模板的无种子写法（第一行直接是 `3 3`）：
+
+```
+3 3
+? 1 ?
+1 1 1
+? 1 ?
+```
+
+## 无种子模式（多世界搜索）
+
+第一行只给 `W H` 时，由第 6 个参数指定种子来源：
+
+| 参数 | 含义 |
+| --- | --- |
+| 省略 / `auto` / `random` | 随机挑种子，一直找下去 |
+| `N` | 从种子 `N` 起依次 +1 查找 |
+| `N:M` | 从种子 `N` 到 `M`（含）依次查找 |
+
+每个种子都会完整搜索一遍指定半径的区域；程序**始终保留"离原点最近"的锚点**
+（比较规则：环距离 `max(|x|,|z|)`，同距离时按环内序号，与 `ring` 的遍历顺序一致），
+并把该锚点对应的**种子**一起输出。随机模式与不带上界的 `N` 模式没有自然终点，
+按 **Ctrl-C** 结束后会输出当前最优解。线程级并行放在"种子"这一层：
+每个线程独立处理一个种子，因此单种子内部只用 1 个线程。
+
+```bash
+./scanner test_3x3_noseed.txt 2000 8 fast line          # 随机种子，Ctrl-C 结束
+./scanner test_3x3_noseed.txt 2000 8 fast line 100000    # 从 100000 起依次
+./scanner test_3x3_noseed.txt 2000 8 fast line 100:200   # 种子 100..200
 ```
 
 ## 运行
@@ -65,7 +102,10 @@ g++ -O2 -std=c++20 -Wall -pthread -flto -o bench_slime bench_slime.cpp slime_fas
 ./scanner input.txt 5000 16  # 再指定线程数
 ./scanner input.txt 5000 16 ref   # 用参考实现（原 LCG 逐点算法）对照
 ./scanner input.txt 5000 16 fast line   # 逐条扫描（按 z 分行，行内沿 x 位图匹配）
+./scanner test_3x3_noseed.txt 2000 8 fast line 1000:1100   # 无种子：种子 1000..1100
 ```
+
+参数顺序：`[输入文件] [最大搜索半径] [线程数] [模式] [搜索方式] [种子来源]`
 
 两种搜索方式：
 
@@ -179,6 +219,7 @@ make test                      # 逐点/批量接口与参考实现逐位比对 
 python3 crosscheck.py 7        # 差分验证：ref/fast × ring/line 四种组合 + verify.py
 python3 crosscheck.py 5 150 4 25   # 参数：随机种子、搜索半径、线程数、用例数
 ./e2e_check.sh 2000 1 8        # 端到端输出比对（参数：半径、线程数…）
+python3 multiseed_check.py     # 无种子（多种子）模式的差分验证
 ./bench_scanner.sh 8000 31     # 环形模式 ref vs fast 吞吐
 ./bench_line.sh 20000 1 31     # 四种组合（ref/fast × ring/line）吞吐对比
 ```
@@ -199,6 +240,10 @@ python3 crosscheck.py 5 150 4 25   # 参数：随机种子、搜索半径、线�
   两者必须给出同一个锚点 —— 这也是对逐条匹配逻辑最强的端到端验证。
 * 逐条模式的其它检查：`./e2e_check.sh <半径> <线程...>` 会同时比对
   「ref/fast × ring/line」四种组合的锚点；Ctrl-C 中止后保留当前最优解。
+* 无种子（多种子）模式：`python3 multiseed_check.py` 校验
+  「顺序模式 N:M 的结果 == 逐个种子单独运行时（环距离, 环内序号）最小者」、
+  「同一结果在 1 线程与 4 线程下锚点一致」、
+  「随机模式报告的最优种子单独复跑能复现同一锚点」。
 * 端到端：`./scanner <输入> <半径> <线程> ref` 与 `fast` 的锚点输出逐一比对
   （含 `test_3x3_all_slime.txt` 在半径 40000 下的命中 `(-8405, -5752)`）。
 

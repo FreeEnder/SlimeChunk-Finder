@@ -98,6 +98,22 @@ static inline RingRun ringRunInfo(int64_t r, int64_t idx, int len) {
     return out;
 }
 
+// 16 位掩码的位反转表（编译期生成）：用于把"递减边按递增序求值"的结果
+// 还原成环内序号顺序。
+struct RingRevBits16 {
+    uint16_t t[1 << 16];
+    constexpr RingRevBits16() : t() {
+        for (int i = 0; i < (1 << 16); ++i) {
+            int r = 0;
+            for (int b = 0; b < 16; ++b)
+                if (i >> b & 1) r |= 1 << (15 - b);
+            t[i] = static_cast<uint16_t>(r);
+        }
+    }
+    constexpr uint16_t operator[](uint32_t i) const { return t[i & 0xFFFF]; }
+};
+static constexpr RingRevBits16 REVERSE_BITS_16{};
+
 // 一段连续锚点中，第 lane 个（递增序）坐标对应的锚点 idx 偏移
 static inline int ringRunLaneToOffset(const RingRun& run, int len, int lane) {
     return run.inc ? lane : (len - 1 - lane);

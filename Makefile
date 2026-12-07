@@ -1,8 +1,8 @@
 CXX      = g++
 CXXFLAGS = -O2 -std=c++20 -Wall -pthread
 TARGET   = scanner
-SRCS     = main.cpp slime_fast.cpp scan_strip.cpp f_isSlimeChunk.cpp cpu_info.cpp
-HDRS     = h_ring.h h_slime_fast.h h_scan_strip.h h_isSlimeChunk.h cpu_info.h
+SRCS     = main.cpp slime_fast.cpp scan_ring.cpp scan_strip.cpp f_isSlimeChunk.cpp cpu_info.cpp
+HDRS     = h_ring.h h_slime_fast.h h_scan_ring.h h_scan_strip.h h_isSlimeChunk.h cpu_info.h
 
 all: $(TARGET) test_slime_fast bench_slime
 

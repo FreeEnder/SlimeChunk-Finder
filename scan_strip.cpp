@@ -205,8 +205,12 @@ StripResult scanByStrips(const SlimeCtx& ctx, int64_t worldSeed,
     };
 
     std::vector<std::thread> threads;
-    threads.reserve(T);
-    for (int t = 0; t < T; ++t) threads.emplace_back(worker, t);
+    if (T == 1) {
+        worker(0);  // 单线程直接在本线程执行，避免每次调用都创建线程（多种子模式常用）
+    } else {
+        threads.reserve(T);
+        for (int t = 0; t < T; ++t) threads.emplace_back(worker, t);
+    }
 
     // 主线程兼做进度显示（条件变量等待，扫描很快时不会引入额外延迟）
     if (opt.verbose) {
