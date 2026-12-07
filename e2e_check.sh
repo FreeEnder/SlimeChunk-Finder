@@ -17,8 +17,8 @@ anchor() { # $1=文件 $2=模式 $3=搜索方式 $4=线程  -> 只输出锚点�
     *) echo "未找到" ;;
   esac
 }
-for f in test_3x3_all_slime.txt test_4x4_all_slime.txt test_5x5_all_slime.txt \
-         input.txt test_4x4_all_stone.txt; do
+for f in test/3x3_all_slime.txt test/4x4_all_slime.txt test/5x5_all_slime.txt \
+         input.txt test/4x4_all_stone.txt; do
   for T in $THREADS; do
     a=$(./scanner $f $R $T ref  2>/dev/null | grep -v -E "查找用时|评估区块数|平均每秒|线程 |判定实现")
     b=$(./scanner $f $R $T fast 2>/dev/null | grep -v -E "查找用时|评估区块数|平均每秒|线程 |判定实现")

@@ -89,9 +89,9 @@ g++ -O2 -std=c++20 -Wall -pthread -flto -o bench_slime bench_slime.cpp slime_fas
 每个线程独立处理一个种子，因此单种子内部只用 1 个线程。
 
 ```bash
-./scanner test_3x3_noseed.txt 2000 8 fast line          # 随机种子，Ctrl-C 结束
-./scanner test_3x3_noseed.txt 2000 8 fast line 100000    # 从 100000 起依次
-./scanner test_3x3_noseed.txt 2000 8 fast line 100:200   # 种子 100..200
+./scanner test/3x3_noseed.txt 2000 8 fast line          # 随机种子，Ctrl-C 结束
+./scanner test/3x3_noseed.txt 2000 8 fast line 100000    # 从 100000 起依次
+./scanner test/3x3_noseed.txt 2000 8 fast line 100:200   # 种子 100..200
 ```
 
 ## 运行
@@ -102,7 +102,7 @@ g++ -O2 -std=c++20 -Wall -pthread -flto -o bench_slime bench_slime.cpp slime_fas
 ./scanner input.txt 5000 16  # 再指定线程数
 ./scanner input.txt 5000 16 ref   # 用参考实现（原 LCG 逐点算法）对照
 ./scanner input.txt 5000 16 fast line   # 逐条扫描（按 z 分行，行内沿 x 位图匹配）
-./scanner test_3x3_noseed.txt 2000 8 fast line 1000:1100   # 无种子：种子 1000..1100
+./scanner test/3x3_noseed.txt 2000 8 fast line 1000:1100   # 无种子：种子 1000..1100
 ```
 
 参数顺序：`[输入文件] [最大搜索半径] [线程数] [模式] [搜索方式] [种子来源]`
@@ -122,12 +122,21 @@ g++ -O2 -std=c++20 -Wall -pthread -flto -o bench_slime bench_slime.cpp slime_fas
 线程数默认为「可用 CPU 核心数减一」。查找结束后输出匹配区域、查找用时、
 评估区块数与平均每秒评估区块数。
 
-自带的测试用例：
+自带的测试输入都在 `test/` 目录下（`input.txt` 是默认输入文件，放在根目录）：
+
+| 文件 | 内容 |
+| --- | --- |
+| `test/3x3_all_slime.txt` | 种子 0，3×3 全史莱姆（约在环 8405 命中） |
+| `test/4x4_all_slime.txt` | 种子 0，4×4 全史莱姆（极难命中，适合压测） |
+| `test/5x5_all_slime.txt` | 种子 0，5×5 全史莱姆（几乎不可能命中，压测用） |
+| `test/4x4_all_stone.txt` | 种子 0，4×4 全非史莱姆 |
+| `test/3x3_noseed.txt` | 3×3 全史莱姆，**无种子**（第一行只有 `3 3`） |
+| `test/cross_noseed.txt` | 3×3 十字（角落通配），**无种子** |
 
 ```bash
-./scanner test_3x3_all_slime.txt     # 种子 0 下查找 3×3 全史莱姆
-./scanner test_4x4_all_slime.txt     # 4×4 全史莱姆
-./scanner test_5x5_all_slime.txt     # 5×5 全史莱姆（几乎不可能命中，适合压测）
+./scanner test/3x3_all_slime.txt     # 种子 0 下查找 3×3 全史莱姆
+./scanner test/5x5_all_slime.txt     # 5×5 全史莱姆（几乎不可能命中，适合压测）
+./scanner test/3x3_noseed.txt 2000 8 fast line 100:200   # 无种子：种子 100..200
 ```
 
 ## 快速判定：算法推导
@@ -245,7 +254,7 @@ python3 multiseed_check.py     # 无种子（多种子）模式的差分验证
   「同一结果在 1 线程与 4 线程下锚点一致」、
   「随机模式报告的最优种子单独复跑能复现同一锚点」。
 * 端到端：`./scanner <输入> <半径> <线程> ref` 与 `fast` 的锚点输出逐一比对
-  （含 `test_3x3_all_slime.txt` 在半径 40000 下的命中 `(-8405, -5752)`）。
+  （含 `test/3x3_all_slime.txt` 在半径 40000 下的命中 `(-8405, -5752)`）。
 
 ## 性能结果
 
