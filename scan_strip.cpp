@@ -27,9 +27,9 @@ static inline bool closer(int64_t x, int64_t z, int64_t bx, int64_t bz, bool has
     return stripRingIndex(x, z) < stripRingIndex(bx, bz);
 }
 
-// 位图某一行（固定 z）中的一个必需单元格：模板在该 z 偏移上的 x 偏移与所需状态
+// 位图某一行（固定 z）中的一个必需单元格：该 z 偏移上的 x 偏移与所需状态
 struct CellReq {
-    int i;     // x 偏移
+    int xOff;  // x 偏移
     int need;  // 1 / 0
 };
 
@@ -49,20 +49,21 @@ int64_t stripRingIndex(int64_t x, int64_t z) {
 StripResult scanByStrips(const SlimeCtx& ctx, int64_t worldSeed,
                          const std::vector<std::vector<int>>& pattern,
                          const StripOptions& opt, const std::atomic<bool>& stopFlag) {
-    // 约定（与原实现一致）：pattern[i][j] 对应区块 (x + i, z + j)，
-    // 即 i 是 x 方向偏移（H 个），j 是 z 方向偏移（W 个）。
-    const int xExtent = static_cast<int>(pattern.size());       // H：模板在 x 方向覆盖
-    const int zExtent = static_cast<int>(pattern[0].size());    // W：模板在 z 方向覆盖
+    // 模板约定：pattern[i][j] 对应区块 (x + j, z + i)
+    //   i = 行号 = z 偏移（模板的"高"），j = 列号 = x 偏移（模板的"宽"）——
+    //   与地图视图一致（x 向右、z 向下），所以模板文件里的图就是世界里看到的图。
+    const int zExtent = static_cast<int>(pattern.size());       // 高：模板在 z 方向覆盖
+    const int xExtent = static_cast<int>(pattern[0].size());    // 宽：模板在 x 方向覆盖
     const int64_t R = opt.maxRadius;
     const int T = std::max(1, opt.threads);
 
-    // 位图行（固定 z = 锚点 z + j）上需要的单元格：x 偏移 i 与所需状态
+    // 位图行（固定 z = 锚点 z + i）上需要的单元格：x 偏移 j 与所需状态
     std::vector<std::vector<CellReq>> req(zExtent);
     bool anyReq = false;
-    for (int j = 0; j < zExtent; ++j)
-        for (int i = 0; i < xExtent; ++i)
+    for (int i = 0; i < zExtent; ++i)
+        for (int j = 0; j < xExtent; ++j)
             if (pattern[i][j] >= 0) {
-                req[j].push_back(CellReq{i, pattern[i][j]});
+                req[i].push_back(CellReq{j, pattern[i][j]});
                 anyReq = true;
             }
 
@@ -134,7 +135,7 @@ StripResult scanByStrips(const SlimeCtx& ctx, int64_t worldSeed,
             }
         };
 
-        // W 通常很小；为避免每次匹配都分配，这里预取一次指针
+        // 模板高度（z 方向）通常很小；为避免每次匹配都分配，这里预取一次指针
         std::vector<const uint64_t*> rowPtr(static_cast<size_t>(zExtent));
         bool hasBest = false;
         int64_t bestX = 0, bestZ = 0;
@@ -155,14 +156,14 @@ StripResult scanByStrips(const SlimeCtx& ctx, int64_t worldSeed,
 
         // 锚点行 z：64 个锚点一组，用移位/与运算完成整块模板匹配
         auto matchRow = [&](int64_t z) {
-            for (int j = 0; j < zExtent; ++j) rowPtr[j] = rowSlot(z + j);
+            for (int i = 0; i < zExtent; ++i) rowPtr[i] = rowSlot(z + i);
             for (int w = 0; w < anchorWords; ++w) {
                 const int64_t base = static_cast<int64_t>(w) * 64;
                 uint64_t m = ~0ULL;
-                for (int j = 0; j < zExtent && m; ++j) {
-                    const uint64_t* B = rowPtr[j];
-                    for (const CellReq& c : req[j]) {
-                        const uint64_t bits = extract64(B, base + c.i);
+                for (int i = 0; i < zExtent && m; ++i) {
+                    const uint64_t* B = rowPtr[i];
+                    for (const CellReq& c : req[i]) {
+                        const uint64_t bits = extract64(B, base + c.xOff);
                         m &= c.need ? bits : ~bits;
                     }
                 }
@@ -182,7 +183,7 @@ StripResult scanByStrips(const SlimeCtx& ctx, int64_t worldSeed,
         for (int pass = 0; pass < 2; ++pass) {
             const int64_t zLo = passLo[pass], zHi = passHi[pass];
             if (zLo > zHi) continue;
-            for (int64_t j = 0; j < zExtent; ++j) fillRowBit(zLo + j);
+            for (int64_t i = 0; i < zExtent; ++i) fillRowBit(zLo + i);
             for (int64_t z = zLo; z <= zHi; ++z) {
                 if ((z & 127) == 0 && stopFlag.load(std::memory_order_relaxed)) break;
                 matchRow(z);

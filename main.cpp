@@ -297,15 +297,16 @@ int main(int argc, char* argv[]) {
         std::cout << "\n世界种子: " << seed << "\n";
         std::cout << "目标区域: " << W << " x " << H << "\n";
         std::cout << "匹配区域锚点（左上角区块）: x = " << o.x << ", z = " << o.z << "\n";
-        std::cout << "覆盖区块范围: x = [" << o.x << ", " << o.x + H - 1 << "], z = [" << o.z
-                  << ", " << o.z + W - 1 << "]\n";
+        std::cout << "覆盖区块范围: x = [" << o.x << ", " << o.x + W - 1 << "], z = [" << o.z
+                  << ", " << o.z + H - 1 << "]\n";
         std::cout << "环距离 max(|x|,|z|) = " << (iabs(o.x) > iabs(o.z) ? iabs(o.x) : iabs(o.z))
                   << "\n";
-        std::cout << "实际分布:\n";
+        // 行 = z（向下）、列 = x（向右）：与地图视角、模板文件布局一致
+        std::cout << "实际分布（行 = z 向下、列 = x 向右）:\n";
         for (int i = 0; i < H; ++i) {
             for (int j = 0; j < W; ++j)
-                std::cout << (slimeAtInline(ctx, static_cast<int32_t>(o.x + i),
-                                            static_cast<int32_t>(o.z + j))
+                std::cout << (slimeAtInline(ctx, static_cast<int32_t>(o.x + j),
+                                            static_cast<int32_t>(o.z + i))
                                   ? "1 "
                                   : "0 ");
             std::cout << "\n";

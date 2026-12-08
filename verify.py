@@ -57,7 +57,8 @@ def main():
             ok = True
             for i in range(H):
                 for j in range(W):
-                    if pat[i][j] != -1 and is_slime(seed, x + i, z + j) != (pat[i][j] == 1):
+                    # 模板 (i, j) 对应区块 (x + j, z + i)：行 = z、列 = x
+                    if pat[i][j] != -1 and is_slime(seed, x + j, z + i) != (pat[i][j] == 1):
                         ok = False; break
                 if not ok: break
             if ok:

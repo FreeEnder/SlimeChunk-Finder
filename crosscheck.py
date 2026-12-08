@@ -37,7 +37,7 @@ def run_verify(seed, pat, radius):
     def ok(x, z):
         for i in range(H):
             for j in range(W):
-                if grid[i][j] != -1 and verify.is_slime(seed, x + i, z + j) != (grid[i][j] == 1):
+                if grid[i][j] != -1 and verify.is_slime(seed, x + j, z + i) != (grid[i][j] == 1):
                     return False
         return True
 

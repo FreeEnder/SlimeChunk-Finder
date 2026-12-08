@@ -16,8 +16,10 @@
 RingResult scanByRings(const SlimeCtx& ctx, int64_t worldSeed,
                        const std::vector<std::vector<int>>& pattern, const RingOptions& opt,
                        const std::atomic<bool>& stopFlag) {
-    const int H = static_cast<int>(pattern.size());
-    const int W = static_cast<int>(pattern[0].size());
+    // 模板约定：pattern[i][j] 对应区块 (x + j, z + i)
+    //   i = 行 = z 偏移（高），j = 列 = x 偏移（宽）
+    const int H = static_cast<int>(pattern.size());       // z 方向跨度
+    const int W = static_cast<int>(pattern[0].size());    // x 方向跨度
     const int T = std::max(1, opt.threads);
     const bool useFast = !opt.useRefPredicate;
     const int64_t maxRadius = opt.maxRadius;
@@ -33,14 +35,14 @@ RingResult scanByRings(const SlimeCtx& ctx, int64_t worldSeed,
     Probe probes[MAX_PROBES];
     int nProbes = 0;
     for (int want = 1; want >= 0 && nProbes < MAX_PROBES; --want)
-        for (int i = 0; i < H && nProbes < MAX_PROBES; ++i)
-            for (int j = 0; j < W && nProbes < MAX_PROBES; ++j)
+        for (int i = 0; i < H && nProbes < MAX_PROBES; ++i)      // i = z 偏移
+            for (int j = 0; j < W && nProbes < MAX_PROBES; ++j)  // j = x 偏移
                 if (pattern[i][j] == want) {
-                    probes[nProbes++] = Probe{i, j, want};
+                    probes[nProbes++] = Probe{j, i, want};       // {x 偏移, z 偏移}
                 }
 
     // ---------- 匹配检查：锚点 (x, z) 处 H×W 区域是否与模板一致 ----------
-    // 模板 (i, j) 对应区块 (x+i, z+j)，锚点即区域左上角。
+    // 模板 (i, j) 对应区块 (x+j, z+i)，锚点即区域左上角（地图视角）。
     // 模板值 -1 表示 '?' 通配：该处为史莱姆与否均接受。
     // counter 为调用线程的累计搜索区块计数。
     // skipProbes > 0: 前 skipProbes 个探针格已由预筛确认匹配，无需重复判定
@@ -50,9 +52,9 @@ RingResult scanByRings(const SlimeCtx& ctx, int64_t worldSeed,
                 if (pattern[i][j] < 0) continue; // 通配，跳过
                 bool isProbe = false;
                 for (int k = 0; k < skipProbes; ++k)
-                    if (probes[k].di == i && probes[k].dj == j) isProbe = true;
+                    if (probes[k].di == j && probes[k].dj == i) isProbe = true;
                 if (isProbe) continue;
-                int64_t cx = x + i, cz = z + j;
+                int64_t cx = x + j, cz = z + i;   // i = z 偏移、j = x 偏移
                 if (cx < INT32_MIN || cx > INT32_MAX || cz < INT32_MIN || cz > INT32_MAX)
                     return false;
                 ++counter;
